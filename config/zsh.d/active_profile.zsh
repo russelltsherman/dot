@@ -3,8 +3,8 @@
 # this will allow us to scope systems to use the correct configuration for the given profile
 
 if [[ ! -d "${XDG_CONFIG_HOME}/active" ]]
-  mkdir -p "${XDG_CONFIG_HOME}/active"
 then
+  mkdir -p "${XDG_CONFIG_HOME}/active"
 fi
 
 file="${XDG_CONFIG_HOME}/active/profile"
@@ -17,32 +17,35 @@ function active_profile() {
   printf $active
 }
 
+# resolve a profile name or alias to its canonical profile name.
+# each profile may declare aliases (one per line) in an "aliases" file
+# stored alongside its resources at ${HOME}/.config/profiles/<name>/aliases.
+# the canonical directory name always resolves to itself.
+# prints "none" and returns 1 when no profile matches.
+function resolve_profile() {
+  local input="$1"
+  local profiles_dir="${HOME}/.config/profiles"
+  local dir name a
+
+  for dir in "$profiles_dir"/*(N/); do   # N=nullglob, /=dirs only
+    name="${dir:t}"                       # basename
+
+    # canonical name always matches itself
+    [[ "$input" == "$name" ]] && { printf '%s' "$name"; return 0; }
+
+    if [[ -f "$dir/aliases" ]]; then
+      for a in ${(f)"$(< "$dir/aliases")"}; do   # split on newlines
+        [[ "$input" == "$a" ]] && { printf '%s' "$name"; return 0; }
+      done
+    fi
+  done
+
+  printf 'none'
+  return 1
+}
+
 function be(){
-  profile=${1:-$(active_profile)}
-  
-  case $profile in
-    ar|arch|archive|archiveresale)
-      profile="archiveresale"
-      ;;
-    bh|bhco|ef|blockhenge)
-      profile="blockhenge"
-      ;;
-    fb|finbots|finbotsdev)
-      profile="finbotsdev"
-      ;;
-    ob|opsbots)
-      profile="opsbots"
-      ;;
-    po|palolo)
-      profile="palolo"
-      ;;
-    rs|russelltsherman)
-      profile="russelltsherman"
-      ;;
-    *)
-      profile="none"
-      ;;
-  esac
+  profile="$(resolve_profile "${1:-$(active_profile)}")"
 
   if [ "$ACTIVE_PROFILE" != "$profile" ]
   then
@@ -57,10 +60,10 @@ function be(){
   export ACTIVE_PROFILE
 
   # refresh pgpss configuration
-  if [[ -f ${HOME}/.config/profiles/${profile}/.pgpass ]]
+  if [[ -f ${HOME}/.config/profiles/${profile}/pgpass ]]
   then
     find ~/.pgpass -maxdepth 1 -type f -exec rm -rf {} \;
-    cp -r ${HOME}/.config/profiles/${profile}/.pgpass  ${HOME}/.pgpass
+    cp -r ${HOME}/.config/profiles/${profile}/pgpass  ${HOME}/.pgpass
   fi
 
   # refresh aws configuration
@@ -126,18 +129,10 @@ function be(){
     zsh::reload
   fi
 
-  case $profile in
-    ar|arch|archive|archiveresale)
-      archiveresale
-      ;;
-    bh|bhco|ef|blockhenge)
-      blockhenge
-      ;;
-    rs|russelltsherman)
-      russelltsherman
-      ;;
-    *)
-      ;;
-  esac
+  # run a profile hook function if one is defined (convention: <profile>())
+  if typeset -f "$profile" >/dev/null
+  then
+    "$profile"
+  fi
 
 }
