@@ -67,6 +67,9 @@ Temporary Items
 
 **/.claude/settings.local.json
 
+# ignore .agentcontainer
+.agentcontainer/*
+
 # ignore local git worktrees
 
 .worktrees/*
