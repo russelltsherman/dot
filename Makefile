@@ -71,6 +71,11 @@ sudo/prompt:
 	[ "$(shell whoami)" != "vagrant" ] && sudo rm -rf /etc/sudoers.d/$(shell whoami)
 .PHONY: sudo/prompt
 
+## run bats test suites under test/
+test:
+	bats test/
+.PHONY: test
+
 ## pull upstream changes
 update:
 	git pull

@@ -12,6 +12,12 @@ set -euo pipefail
                           callers can `cd "$(src clone <URL>)"`. If <URL> points
                           at a GitHub user/org (no repo segment), clone every
                           public, non-archived, non-fork repo they own.
+    init [URL]            Initialize the current directory as a new git repo (README,
+                          first commit on main, origin remote, push). Accepts an
+                          https, git@, or owner/repo URL; the origin remote is always
+                          normalized to SSH. When URL is omitted it defaults to
+                          $SRC_GITHUB_USER/<current-dir-name>. Requires the remote repo
+                          to already exist.
     sync git [PATH]       Walk $SRC_ROOT (or PATH, if given) and fast-forward each git repo
                           to its default branch, stashing/restoring any uncommitted work
                           around the update. If PATH points directly at a git repo, only
@@ -20,6 +26,8 @@ set -euo pipefail
 comment
 
 SRC_ROOT="${SRC_ROOT:-$HOME/src}"
+# Owner used by `init` when no URL is given: defaults to owner/<current-dir-name>.
+SRC_GITHUB_USER="${SRC_GITHUB_USER:-russelltsherman}"
 
 usage() {
   cat <<EOF 1>&2
@@ -29,6 +37,9 @@ Commands:
   clone [-j N] <URL>             Clone <URL> into \$SRC_ROOT/<host>/<owner>/<repo>.
                                  Bulk-clones a GitHub user/org's public source
                                  repos when <URL> has no repo segment.
+  init [URL]                     Init the current dir as a new git repo and push.
+                                 <URL> may be https, git@, or owner/repo; omit it
+                                 to default to \$SRC_GITHUB_USER/<current-dir-name>.
   sync git [-j N] [PATH]         Fast-forward every git repo under \$SRC_ROOT (or PATH)
   sync import <VOLUME> [--dry-run]
                                  Rsync /Volumes/<VOLUME>/russelltsherman/src into \$SRC_ROOT
@@ -37,6 +48,7 @@ Commands:
 Environment:
   SRC_ROOT         Base directory for repos (default: \$HOME/src)
   SRC_SYNC_JOBS    Default parallelism for 'sync git' and bulk 'clone' (default: 8)
+  SRC_GITHUB_USER  Owner used by 'init' when no URL is given (default: russelltsherman)
 EOF
   exit "${1:-1}"
 }
@@ -102,6 +114,28 @@ _parse_clone_url() {
   [ -n "$owner" ] || { echo "could not parse owner from URL: $url" 1>&2; return 1; }
 
   printf '%s\t%s\t%s\n' "$host" "$owner" "$repo"
+}
+
+_init_parse() {
+  # Parse a repo reference into "host\towner\trepo" for `init`. Accepts the same
+  # HTTPS and SCP-style SSH URLs as _parse_clone_url, plus an "owner/repo"
+  # shorthand (which defaults the host to github.com). Emits the tsv on stdout.
+  local url="$1"
+  local normalized="$url"
+
+  # Anything that is neither a scheme URL (has "://") nor an SCP-style SSH URL
+  # (user@host:path) is treated as the "owner/repo" shorthand.
+  if [[ "$url" != *://* ]] && [[ "$url" != *@*:* ]]; then
+    if [[ "$url" == */* ]]; then
+      normalized="git@github.com:$url"
+    else
+      echo "unsupported repo reference: $url" 1>&2
+      echo "expected https://host/owner/repo, git@host:owner/repo, or owner/repo" 1>&2
+      return 1
+    fi
+  fi
+
+  _parse_clone_url "$normalized"
 }
 
 _extract_bulk_owner() {
@@ -329,6 +363,86 @@ EOF
     git clone "$url" "$dest" 1>&2
   fi
   printf '%s\n' "$dest"
+}
+
+cmd_init() {
+  require git
+
+  local url=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help)
+        cat <<EOF
+Usage: $(basename "$0") init [URL]
+
+Initialize the current directory as a new git repository, seed it with a
+README.md, make the first commit on 'main', wire up an 'origin' remote, and
+push. Mirrors the "create a new repository on the command line" snippet GitHub
+shows for an empty repo.
+
+Steps performed in the current working directory:
+  echo "# <repo>" > README.md      # only if README.md does not already exist
+  git init
+  git add .
+  git commit -m "initial commit"
+  git branch -M main
+  git remote add origin git@<host>:<owner>/<repo>.git
+  git push -u origin main
+
+<URL> may be given in any of these forms; the 'origin' remote is always
+normalized to the SSH form regardless of which is supplied:
+  HTTPS:      https://host/owner/repo[.git]
+  SSH:        git@host:owner/repo[.git]
+  Shorthand:  owner/repo            (host defaults to github.com)
+
+When <URL> is omitted, it defaults to the shorthand
+'\$SRC_GITHUB_USER/<current-dir-name>' (i.e. a repo named after the current
+directory under your personal GitHub account, currently '$SRC_GITHUB_USER').
+
+The push requires the remote repository to already exist and be empty (create
+it first via GitHub's UI or 'gh repo create'), and refuses to run if the
+current directory is already a git repository.
+EOF
+        exit 0
+        ;;
+      --) shift; break ;;
+      -*) echo "unknown option: $1" 1>&2; exit 1 ;;
+      *)
+        if [ -z "$url" ]; then
+          url="$1"
+        else
+          echo "unexpected argument: $1" 1>&2; exit 1
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  # No URL given: default to <SRC_GITHUB_USER>/<current-dir-name>.
+  if [ -z "$url" ]; then
+    url="$SRC_GITHUB_USER/$(basename "$PWD")"
+  fi
+
+  local host owner repo parsed
+  parsed="$(_init_parse "$url")" || exit 1
+  IFS=$'\t' read -r host owner repo <<< "$parsed"
+
+  local remote="git@$host:$owner/$repo.git"
+
+  [ -e .git ] && { echo "current directory is already a git repository" 1>&2; exit 1; }
+
+  echo "initializing '$repo' in $(pwd)" 1>&2
+  if [ -e README.md ]; then
+    echo "README.md already exists — leaving it as-is" 1>&2
+  else
+    echo "# $repo" > README.md
+  fi
+  git init
+  git add .
+  git commit -m "initial commit"
+  git branch -M main
+  git remote add origin "$remote"
+  git push -u origin main
 }
 
 _update_repo() {
@@ -625,9 +739,11 @@ main() {
   local subcmd="$1"; shift
   case "$subcmd" in
     clone)             cmd_clone "$@" ;;
+    init)              cmd_init "$@" ;;
     sync)              cmd_sync "$@" ;;
     _sync-git-worker)  _sync_git_worker "$@" ;;  # internal, used by xargs fan-out
     _clone-worker)     _clone_worker "$@" ;;     # internal, used by xargs fan-out
+    _init-parse)       _init_parse "$@" ;;       # internal, used by tests
     help|-h|--help)    usage 0 ;;
     *)                 echo "unknown command: $subcmd" 1>&2; usage ;;
   esac
