@@ -81,10 +81,13 @@ tsv() { printf '%s\t%s\t%s' "$1" "$2" "$3"; }
 
 # --- init: full local sequence (push stubbed) ------------------------------
 
-# Put a fake `git` on PATH that passes everything through to the real git
-# except `push`, which it records and reports success for. Lets the whole
-# local flow run for real without touching the network.
-_stub_git() {
+# Put fake `git` and `gh` on PATH so the whole local flow runs for real without
+# touching the network:
+#   git   passes everything through to the real git except `push`, which it
+#         records to push.log and reports success for.
+#   gh    `repo view` exits 0 iff GH_REPO_EXISTS is set (simulating whether the
+#         remote already exists); `repo create` records to gh.log and succeeds.
+_stub_bin() {
   local bin="$TMP/bin"
   mkdir -p "$bin"
   cat > "$bin/git" <<EOF
@@ -95,7 +98,18 @@ if [ "\$1" = "push" ]; then
 fi
 exec "$REAL_GIT" "\$@"
 EOF
-  chmod +x "$bin/git"
+  cat > "$bin/gh" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = "repo" ] && [ "\$2" = "view" ]; then
+  [ -n "\${GH_REPO_EXISTS:-}" ]; exit \$?
+fi
+if [ "\$1" = "repo" ] && [ "\$2" = "create" ]; then
+  printf '%s\n' "\$*" >> "$TMP/gh.log"
+  exit 0
+fi
+echo "unexpected gh call: \$*" >&2; exit 2
+EOF
+  chmod +x "$bin/git" "$bin/gh"
   PATH="$bin:$PATH"
 }
 
@@ -103,7 +117,7 @@ EOF
   local work="$TMP/work"
   mkdir -p "$work"
   cd "$work"
-  _stub_git
+  _stub_bin
 
   run "$SRC" init russelltsherman/ae-agent
   [ "$status" -eq 0 ]
@@ -128,7 +142,7 @@ EOF
   local work="$TMP/work2"
   mkdir -p "$work"
   cd "$work"
-  _stub_git
+  _stub_bin
 
   run "$SRC" init https://github.com/acme/widget.git
   [ "$status" -eq 0 ]
@@ -136,12 +150,62 @@ EOF
   [ "$("$REAL_GIT" -C "$work" remote get-url origin)" = "git@github.com:acme/widget.git" ]
 }
 
+@test "init: creates the github repo (private) when it does not exist" {
+  local work="$TMP/newrepo"
+  mkdir -p "$work"
+  cd "$work"
+  _stub_bin   # GH_REPO_EXISTS unset -> repo view fails -> repo is created
+
+  run "$SRC" init russelltsherman/ae-agent
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'repo create russelltsherman/ae-agent --private' "$TMP/gh.log")" -eq 1 ]
+  [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
+}
+
+@test "init: does not create the repo when it already exists" {
+  local work="$TMP/existing"
+  mkdir -p "$work"
+  cd "$work"
+  export GH_REPO_EXISTS=1
+  _stub_bin
+
+  run "$SRC" init russelltsherman/ae-agent
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already exists"* ]]
+  [ ! -f "$TMP/gh.log" ]                       # no create attempted
+  [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
+}
+
+@test "init: --public overrides the default visibility" {
+  local work="$TMP/pub"
+  mkdir -p "$work"
+  cd "$work"
+  _stub_bin
+
+  run "$SRC" init --public russelltsherman/ae-agent
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'repo create russelltsherman/ae-agent --public' "$TMP/gh.log")" -eq 1 ]
+}
+
+@test "init: non-github host does not invoke gh" {
+  local work="$TMP/gitlab"
+  mkdir -p "$work"
+  cd "$work"
+  _stub_bin
+
+  run "$SRC" init https://gitlab.com/acme/widget
+  [ "$status" -eq 0 ]
+  [ ! -f "$TMP/gh.log" ]                        # gh never called for non-github
+  [ "$("$REAL_GIT" -C "$work" remote get-url origin)" = "git@gitlab.com:acme/widget.git" ]
+  [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
+}
+
 @test "init: preserves an existing README.md" {
   local work="$TMP/work-readme"
   mkdir -p "$work"
   cd "$work"
   printf 'pre-existing content\n' > README.md
-  _stub_git
+  _stub_bin
 
   run "$SRC" init russelltsherman/ae-agent
   [ "$status" -eq 0 ]
@@ -155,25 +219,49 @@ EOF
   [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
 }
 
-@test "init: refuses to run inside an existing git repository" {
-  local work="$TMP/work3"
+@test "init: is a no-op when origin is already configured" {
+  local work="$TMP/hasorigin"
   mkdir -p "$work"
   cd "$work"
   "$REAL_GIT" init -q .
-  _stub_git
+  "$REAL_GIT" remote add origin git@github.com:russelltsherman/ae-agent.git
+  _stub_bin
 
   run "$SRC" init russelltsherman/ae-agent
-  [ "$status" -ne 0 ]
-  [[ "$output" == *"already a git repository"* ]]
-  # Nothing was pushed.
-  [ ! -f "$TMP/push.log" ]
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"nothing to do"* ]]
+  [ ! -f "$TMP/push.log" ]                     # nothing pushed
+  [ ! -f "$TMP/gh.log" ]                       # no repo created
+}
+
+@test "init: wires up remote and pushes an existing repo that has no origin" {
+  local work="$TMP/noorigin"
+  mkdir -p "$work"
+  cd "$work"
+  "$REAL_GIT" init -q .
+  printf 'hello\n' > file.txt
+  "$REAL_GIT" add file.txt
+  "$REAL_GIT" commit -q -m "pre-existing commit"
+  _stub_bin
+
+  run "$SRC" init russelltsherman/ae-agent
+  [ "$status" -eq 0 ]
+
+  # Existing history is preserved — no extra "initial commit" is created.
+  [ "$("$REAL_GIT" -C "$work" log -1 --pretty=%s)" = "pre-existing commit" ]
+  [ "$("$REAL_GIT" -C "$work" rev-list --count HEAD)" -eq 1 ]
+
+  # Remote wired up (on 'main') and pushed.
+  [ "$("$REAL_GIT" -C "$work" symbolic-ref --short HEAD)" = "main" ]
+  [ "$("$REAL_GIT" -C "$work" remote get-url origin)" = "git@github.com:russelltsherman/ae-agent.git" ]
+  [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
 }
 
 @test "init: no URL defaults to <user>/<current-dir-name>" {
   local work="$TMP/widget-app"
   mkdir -p "$work"
   cd "$work"
-  _stub_git
+  _stub_bin
 
   run "$SRC" init
   [ "$status" -eq 0 ]
@@ -186,7 +274,7 @@ EOF
   local work="$TMP/gadget"
   mkdir -p "$work"
   cd "$work"
-  _stub_git
+  _stub_bin
 
   SRC_GITHUB_USER=acme run "$SRC" init
   [ "$status" -eq 0 ]

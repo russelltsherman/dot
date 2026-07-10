@@ -16,8 +16,8 @@ set -euo pipefail
                           first commit on main, origin remote, push). Accepts an
                           https, git@, or owner/repo URL; the origin remote is always
                           normalized to SSH. When URL is omitted it defaults to
-                          $SRC_GITHUB_USER/<current-dir-name>. Requires the remote repo
-                          to already exist.
+                          $SRC_GITHUB_USER/<current-dir-name>. On github.com the remote
+                          repo is created with 'gh' if it does not already exist.
     sync git [PATH]       Walk $SRC_ROOT (or PATH, if given) and fast-forward each git repo
                           to its default branch, stashing/restoring any uncommitted work
                           around the update. If PATH points directly at a git repo, only
@@ -37,9 +37,11 @@ Commands:
   clone [-j N] <URL>             Clone <URL> into \$SRC_ROOT/<host>/<owner>/<repo>.
                                  Bulk-clones a GitHub user/org's public source
                                  repos when <URL> has no repo segment.
-  init [URL]                     Init the current dir as a new git repo and push.
+  init [--private|--public] [URL]
+                                 Init the current dir as a new git repo and push.
                                  <URL> may be https, git@, or owner/repo; omit it
                                  to default to \$SRC_GITHUB_USER/<current-dir-name>.
+                                 Creates the github.com repo with 'gh' if missing.
   sync git [-j N] [PATH]         Fast-forward every git repo under \$SRC_ROOT (or PATH)
   sync import <VOLUME> [--dry-run]
                                  Rsync /Volumes/<VOLUME>/russelltsherman/src into \$SRC_ROOT
@@ -49,6 +51,7 @@ Environment:
   SRC_ROOT         Base directory for repos (default: \$HOME/src)
   SRC_SYNC_JOBS    Default parallelism for 'sync git' and bulk 'clone' (default: 8)
   SRC_GITHUB_USER  Owner used by 'init' when no URL is given (default: russelltsherman)
+  SRC_INIT_VISIBILITY  Visibility for repos 'init' creates (default: private)
 EOF
   exit "${1:-1}"
 }
@@ -369,11 +372,14 @@ cmd_init() {
   require git
 
   local url=""
+  local visibility="${SRC_INIT_VISIBILITY:-private}"
   while [ $# -gt 0 ]; do
     case "$1" in
+      --private) visibility=private ;;
+      --public)  visibility=public ;;
       -h|--help)
         cat <<EOF
-Usage: $(basename "$0") init [URL]
+Usage: $(basename "$0") init [--private|--public] [URL]
 
 Initialize the current directory as a new git repository, seed it with a
 README.md, make the first commit on 'main', wire up an 'origin' remote, and
@@ -387,6 +393,7 @@ Steps performed in the current working directory:
   git commit -m "initial commit"
   git branch -M main
   git remote add origin git@<host>:<owner>/<repo>.git
+  gh repo create <owner>/<repo> --<visibility>   # only if it does not exist
   git push -u origin main
 
 <URL> may be given in any of these forms; the 'origin' remote is always
@@ -399,9 +406,18 @@ When <URL> is omitted, it defaults to the shorthand
 '\$SRC_GITHUB_USER/<current-dir-name>' (i.e. a repo named after the current
 directory under your personal GitHub account, currently '$SRC_GITHUB_USER').
 
-The push requires the remote repository to already exist and be empty (create
-it first via GitHub's UI or 'gh repo create'), and refuses to run if the
-current directory is already a git repository.
+For github.com hosts, if the remote repository does not already exist it is
+created with 'gh repo create' (requires the 'gh' CLI, authenticated). For other
+hosts the remote must already exist.
+
+Idempotent: running in a directory that is already a git repo does not error.
+If an 'origin' remote is already configured it is a no-op; otherwise the
+existing history is kept and only the remote setup and push are performed.
+
+Options:
+  --private   Create the repo private if it must be created (default;
+              override the \$SRC_INIT_VISIBILITY default).
+  --public    Create the repo public if it must be created.
 EOF
         exit 0
         ;;
@@ -429,19 +445,43 @@ EOF
 
   local remote="git@$host:$owner/$repo.git"
 
-  [ -e .git ] && { echo "current directory is already a git repository" 1>&2; exit 1; }
+  # Idempotent: if this directory is already a git repo with an 'origin'
+  # remote, there is nothing to do.
+  if [ -e .git ] && git remote get-url origin >/dev/null 2>&1; then
+    echo "origin remote already configured — nothing to do" 1>&2
+    exit 0
+  fi
 
   echo "initializing '$repo' in $(pwd)" 1>&2
-  if [ -e README.md ]; then
-    echo "README.md already exists — leaving it as-is" 1>&2
-  else
-    echo "# $repo" > README.md
-  fi
   git init
-  git add .
-  git commit -m "initial commit"
+
+  # Seed the first commit only when the repo has no history yet; an existing
+  # repo keeps its history and we just wire up the remote and push.
+  if ! git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    if [ -e README.md ]; then
+      echo "README.md already exists — leaving it as-is" 1>&2
+    else
+      echo "# $repo" > README.md
+    fi
+    git add .
+    git commit -m "initial commit"
+  fi
+
   git branch -M main
   git remote add origin "$remote"
+
+  # On github.com, create the remote repo with gh if it does not exist yet.
+  # (gh only speaks to GitHub; for other hosts the repo must already exist.)
+  if [ "$host" = "github.com" ]; then
+    require gh
+    if gh repo view "$owner/$repo" >/dev/null 2>&1; then
+      echo "remote repository github.com/$owner/$repo already exists" 1>&2
+    else
+      echo "creating $visibility repository github.com/$owner/$repo" 1>&2
+      gh repo create "$owner/$repo" "--$visibility"
+    fi
+  fi
+
   git push -u origin main
 }
 
