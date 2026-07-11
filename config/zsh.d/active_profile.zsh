@@ -135,4 +135,9 @@ function be(){
     "$profile"
   fi
 
+  # load static env vars for profile
+  if [[ -f ${HOME}/.config/profiles/${profile}/env ]] 
+  then
+    source ${HOME}/.config/profiles/${profile}/env
+  fi
 }
