@@ -73,6 +73,18 @@ tsv() { printf '%s\t%s\t%s' "$1" "$2" "$3"; }
   [ "$output" = "$(tsv gitlab.com acme widget)" ]
 }
 
+@test "_init-parse: host/owner/repo (no scheme) keeps owner intact" {
+  run "$SRC" _init-parse github.com/russelltsherman/ae-agent
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(tsv github.com russelltsherman ae-agent)" ]
+}
+
+@test "_init-parse: host/group/subgroup/repo (no scheme) on a non-github host" {
+  run "$SRC" _init-parse gitlab.com/acme/sub/widget
+  [ "$status" -eq 0 ]
+  [ "$output" = "$(tsv gitlab.com acme/sub widget)" ]
+}
+
 @test "_init-parse: bare word (no owner) is rejected" {
   run "$SRC" _init-parse ae-agent
   [ "$status" -ne 0 ]
@@ -219,12 +231,28 @@ EOF
   [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
 }
 
-@test "init: is a no-op when origin is already configured" {
+@test "init: host/owner/repo input produces a correct ssh origin and gh call" {
+  local work="$TMP/hostpath"
+  mkdir -p "$work"
+  cd "$work"
+  _stub_bin
+
+  run "$SRC" init --private github.com/russelltsherman/ios-punchy
+  [ "$status" -eq 0 ]
+  [ "$("$REAL_GIT" -C "$work" remote get-url origin)" = "git@github.com:russelltsherman/ios-punchy.git" ]
+  grep -qx 'repo create russelltsherman/ios-punchy --private' "$TMP/gh.log"
+  [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
+}
+
+@test "init: is a no-op when origin is configured and main tracks it" {
   local work="$TMP/hasorigin"
   mkdir -p "$work"
   cd "$work"
-  "$REAL_GIT" init -q .
+  "$REAL_GIT" init -q -b main .
+  "$REAL_GIT" commit -q --allow-empty -m "pre-existing commit"
   "$REAL_GIT" remote add origin git@github.com:russelltsherman/ae-agent.git
+  "$REAL_GIT" update-ref refs/remotes/origin/main HEAD
+  "$REAL_GIT" branch -q -u origin/main main
   _stub_bin
 
   run "$SRC" init russelltsherman/ae-agent
@@ -232,6 +260,39 @@ EOF
   [[ "$output" == *"nothing to do"* ]]
   [ ! -f "$TMP/push.log" ]                     # nothing pushed
   [ ! -f "$TMP/gh.log" ]                       # no repo created
+}
+
+@test "init: resumes and pushes when origin matches but main was never pushed" {
+  local work="$TMP/resume"
+  mkdir -p "$work"
+  cd "$work"
+  "$REAL_GIT" init -q .
+  "$REAL_GIT" remote add origin git@github.com:russelltsherman/ae-agent.git
+  _stub_bin
+
+  GH_REPO_EXISTS=1 run "$SRC" init russelltsherman/ae-agent
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"resuming"* ]]
+  [ "$("$REAL_GIT" -C "$work" log -1 --pretty=%s)" = "initial commit" ]
+  [ "$("$REAL_GIT" -C "$work" remote get-url origin)" = "git@github.com:russelltsherman/ae-agent.git" ]
+  [ "$(grep -c 'push -u origin main' "$TMP/push.log")" -eq 1 ]
+  [ ! -f "$TMP/gh.log" ]                       # repo already existed
+}
+
+@test "init: errors when origin points at a different URL" {
+  local work="$TMP/mismatch"
+  mkdir -p "$work"
+  cd "$work"
+  "$REAL_GIT" init -q .
+  "$REAL_GIT" remote add origin git@github.com:github.com/russelltsherman/ae-agent.git
+  _stub_bin
+
+  run "$SRC" init russelltsherman/ae-agent
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"different URL"* ]]
+  [[ "$output" == *"git remote set-url origin git@github.com:russelltsherman/ae-agent.git"* ]]
+  [ ! -f "$TMP/push.log" ]
+  [ ! -f "$TMP/gh.log" ]
 }
 
 @test "init: wires up remote and pushes an existing repo that has no origin" {

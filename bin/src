@@ -14,7 +14,7 @@ set -euo pipefail
                           public, non-archived, non-fork repo they own.
     init [URL]            Initialize the current directory as a new git repo (README,
                           first commit on main, origin remote, push). Accepts an
-                          https, git@, or owner/repo URL; the origin remote is always
+                          https, git@, host/owner/repo, or owner/repo URL; the origin remote is always
                           normalized to SSH. When URL is omitted it defaults to
                           $SRC_GITHUB_USER/<current-dir-name>. On github.com the remote
                           repo is created with 'gh' if it does not already exist.
@@ -39,7 +39,8 @@ Commands:
                                  repos when <URL> has no repo segment.
   init [--private|--public] [URL]
                                  Init the current dir as a new git repo and push.
-                                 <URL> may be https, git@, or owner/repo; omit it
+                                 <URL> may be https, git@, host/owner/repo, or
+                                 owner/repo; omit it
                                  to default to \$SRC_GITHUB_USER/<current-dir-name>.
                                  Creates the github.com repo with 'gh' if missing.
   sync git [-j N] [PATH]         Fast-forward every git repo under \$SRC_ROOT (or PATH)
@@ -121,19 +122,25 @@ _parse_clone_url() {
 
 _init_parse() {
   # Parse a repo reference into "host\towner\trepo" for `init`. Accepts the same
-  # HTTPS and SCP-style SSH URLs as _parse_clone_url, plus an "owner/repo"
-  # shorthand (which defaults the host to github.com). Emits the tsv on stdout.
+  # HTTPS and SCP-style SSH URLs as _parse_clone_url, plus a schemeless
+  # "host/owner/repo" form and an "owner/repo" shorthand (which defaults the
+  # host to github.com). Emits the tsv on stdout.
   local url="$1"
   local normalized="$url"
 
   # Anything that is neither a scheme URL (has "://") nor an SCP-style SSH URL
   # (user@host:path) is treated as the "owner/repo" shorthand.
   if [[ "$url" != *://* ]] && [[ "$url" != *@*:* ]]; then
-    if [[ "$url" == */* ]]; then
+    local first="${url%%/*}" rest="${url#*/}"
+    if [[ "$url" == */* ]] && [[ "$first" == *.* ]] && [[ "$rest" == */* ]]; then
+      # "host/owner/repo": the first segment looks like a hostname. GitHub
+      # owner names cannot contain '.', so "owner/repo" never matches here.
+      normalized="git@$first:$rest"
+    elif [[ "$url" == */* ]]; then
       normalized="git@github.com:$url"
     else
       echo "unsupported repo reference: $url" 1>&2
-      echo "expected https://host/owner/repo, git@host:owner/repo, or owner/repo" 1>&2
+      echo "expected https://host/owner/repo, git@host:owner/repo, host/owner/repo, or owner/repo" 1>&2
       return 1
     fi
   fi
@@ -400,6 +407,7 @@ Steps performed in the current working directory:
 normalized to the SSH form regardless of which is supplied:
   HTTPS:      https://host/owner/repo[.git]
   SSH:        git@host:owner/repo[.git]
+  Host path:  host/owner/repo       (e.g. github.com/owner/repo)
   Shorthand:  owner/repo            (host defaults to github.com)
 
 When <URL> is omitted, it defaults to the shorthand
@@ -410,9 +418,11 @@ For github.com hosts, if the remote repository does not already exist it is
 created with 'gh repo create' (requires the 'gh' CLI, authenticated). For other
 hosts the remote must already exist.
 
-Idempotent: running in a directory that is already a git repo does not error.
-If an 'origin' remote is already configured it is a no-op; otherwise the
-existing history is kept and only the remote setup and push are performed.
+Idempotent: running in a directory that is already a git repo does not error;
+existing history is kept and only the remote setup and push are performed. If
+'origin' is already configured and 'main' tracks an upstream, it is a no-op. If
+'origin' matches <URL> but 'main' was never pushed (e.g. a previous run failed),
+the remaining steps are resumed. If 'origin' points elsewhere, it errors.
 
 Options:
   --private   Create the repo private if it must be created (default;
@@ -445,11 +455,27 @@ EOF
 
   local remote="git@$host:$owner/$repo.git"
 
-  # Idempotent: if this directory is already a git repo with an 'origin'
-  # remote, there is nothing to do.
-  if [ -e .git ] && git remote get-url origin >/dev/null 2>&1; then
-    echo "origin remote already configured — nothing to do" 1>&2
-    exit 0
+  # Idempotent: if 'origin' is already configured, it must match; if 'main'
+  # already tracks an upstream there is nothing left to do, otherwise resume
+  # (a previous run may have failed before the push). Read the raw config
+  # value so url.<x>.insteadOf rewrites don't cause a false mismatch.
+  local existing_origin=""
+  if [ -e .git ]; then
+    existing_origin="$(git config --get remote.origin.url 2>/dev/null || true)"
+  fi
+  if [ -n "$existing_origin" ]; then
+    if [ "$existing_origin" != "$remote" ]; then
+      echo "origin remote is already configured with a different URL:" 1>&2
+      echo "  existing: $existing_origin" 1>&2
+      echo "  expected: $remote" 1>&2
+      echo "fix with: git remote set-url origin $remote" 1>&2
+      exit 1
+    fi
+    if git rev-parse --abbrev-ref --verify --quiet 'main@{upstream}' >/dev/null 2>&1; then
+      echo "origin remote already configured and main is tracking it — nothing to do" 1>&2
+      exit 0
+    fi
+    echo "origin remote already configured but main has not been pushed — resuming" 1>&2
   fi
 
   echo "initializing '$repo' in $(pwd)" 1>&2
@@ -468,7 +494,7 @@ EOF
   fi
 
   git branch -M main
-  git remote add origin "$remote"
+  [ -n "$existing_origin" ] || git remote add origin "$remote"
 
   # On github.com, create the remote repo with gh if it does not exist yet.
   # (gh only speaks to GitHub; for other hosts the repo must already exist.)
