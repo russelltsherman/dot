@@ -16,6 +16,9 @@ brew "findutils"
 # GNU grep, egrep and fgrep
 # https://www.gnu.org/software/grep/
 brew "grep"
+# Agent multiplexer that lives in your terminal
+# https://herdr.dev
+brew "herdr"
 # Polyglot runtime manager (asdf rust clone)
 # https://mise.jdx.dev/
 brew "mise"
