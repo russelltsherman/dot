@@ -129,11 +129,11 @@ function be(){
     zsh::reload
   fi
 
-  # run a profile hook function if one is defined (convention: <profile>())
-  if typeset -f "$profile" >/dev/null
-  then
-    "$profile"
-  fi
+  # # run a profile hook function if one is defined (convention: <profile>())
+  # if typeset -f "$profile" >/dev/null
+  # then
+  #   "$profile"
+  # fi
 
   # load static env vars for profile
   if [[ -f ${HOME}/.config/profiles/${profile}/env ]] 
