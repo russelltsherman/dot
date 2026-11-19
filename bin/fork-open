@@ -1,0 +1,49 @@
+#!/usr/bin/osascript
+-- fork-open: open git repos in Fork, one tab per repo.
+-- usage: fork-open <repo> [<repo> ...]
+-- Paths may be relative, or any folder inside a repo; each repo opens once.
+-- Fork has no AppleScript dictionary, so this uses the standard "open" event.
+
+on run argv
+	if (count of argv) is 0 then error "usage: fork-open <repo> [<repo> ...]" number 2
+
+	set cwd to system attribute "PWD"
+	set roots to {}
+	set skipped to {}
+
+	repeat with a in argv
+		set p to a as text
+		if p does not start with "/" then set p to cwd & "/" & p
+		try
+			-- do shell script runs from /, so p must be absolute here
+			set r to do shell script "/usr/bin/git -C " & quoted form of p & " rev-parse --show-toplevel 2>/dev/null"
+			if roots does not contain r then set end of roots to r
+		on error
+			set end of skipped to p
+		end try
+	end repeat
+
+	set targets to {}
+	repeat with r in roots
+		set end of targets to POSIX file (r as text)
+	end repeat
+
+	if (count of targets) > 0 then
+		tell application "Fork"
+			activate
+			repeat with f in targets
+				open f
+				delay 0.3 -- keep tabs in argument order
+			end repeat
+		end tell
+	end if
+
+	set msg to "opened " & (count of roots) & " repo(s) in Fork"
+	if (count of skipped) > 0 then
+		set AppleScript's text item delimiters to ", "
+		set s to skipped as text
+		set AppleScript's text item delimiters to ""
+		error msg & "; skipped (not a git repo): " & s number 1
+	end if
+	return msg
+end run
