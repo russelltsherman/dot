@@ -1,0 +1,97 @@
+#!/usr/bin/osascript
+-- terminal-open: open Terminal.app tabs at directories, optionally running commands.
+-- usage: terminal-open [<dir> | -c <cmd>] ...
+--   <dir>          new tab cd'd to <dir> (relative paths resolve against $PWD)
+--   -c, --cmd <c>  run <c> in the tab of the dir just before it; if there is no such
+--                  dir (or it already has a command), open a new tab in $PWD for <c>
+-- example: terminal-open . api -c 'npm run dev' -c htop
+--   tab1: cd .   tab2: cd api && npm run dev   tab3: cd $PWD && htop
+-- A tab whose dir is not a directory is skipped entirely, including its command.
+-- If Terminal already has a window open, all tabs open in the front window;
+-- otherwise the first tab opens a new window and the rest open in it. Terminal has no
+-- "make new tab" command, so tabs are created with a Cmd-T keystroke via System
+-- Events, which needs Accessibility permission for the app running this script.
+
+on run argv
+	set usage to "usage: terminal-open [<dir> | -c <cmd>] ..."
+	if (count of argv) is 0 then error usage number 2
+
+	set cwd to system attribute "PWD"
+	set tabDirs to {}
+	set tabCmds to {}
+	set tabFromDir to {}
+
+	-- parse
+	set n to count of argv
+	set i to 1
+	repeat while i ≤ n
+		set a to item i of argv as text
+		if a is "-c" or a is "--cmd" then
+			if i = n then error usage & " (" & a & " needs a command)" number 2
+			set c to item (i + 1) of argv as text
+			set k to count of tabDirs
+			if k > 0 and (item k of tabFromDir) and (item k of tabCmds) is "" then
+				set item k of tabCmds to c
+			else
+				set end of tabDirs to cwd
+				set end of tabCmds to c
+				set end of tabFromDir to false
+			end if
+			set i to i + 2
+		else if a starts with "-" then
+			error usage & " (unknown option: " & a & ")" number 2
+		else
+			if a does not start with "/" then set a to cwd & "/" & a
+			set end of tabDirs to a
+			set end of tabCmds to ""
+			set end of tabFromDir to true
+			set i to i + 1
+		end if
+	end repeat
+
+	-- validate and build shell text
+	set tabScripts to {}
+	set skipped to {}
+	repeat with j from 1 to count of tabDirs
+		set p to item j of tabDirs
+		try
+			-- normalize (resolves .., trailing slashes); fails if not a directory
+			set d to do shell script "cd " & quoted form of p & " && pwd -P"
+			set s to "cd " & quoted form of d & " && clear"
+			if (item j of tabCmds) is not "" then set s to s & " && " & (item j of tabCmds)
+			set end of tabScripts to s
+		on error
+			set end of skipped to p
+		end try
+	end repeat
+
+	-- open
+	if (count of tabScripts) > 0 then
+		-- check before activate: launching Terminal may open a default window of its own
+		set hasWindow to false
+		if application "Terminal" is running then
+			tell application "Terminal" to set hasWindow to (count of windows) > 0
+		end if
+		tell application "Terminal"
+			activate
+			repeat with j from 1 to count of tabScripts
+				if j = 1 and not hasWindow then
+					do script (item j of tabScripts) -- new window
+				else
+					tell application "System Events" to tell process "Terminal" to keystroke "t" using command down
+					delay 0.3 -- let the tab exist before targeting it
+					do script (item j of tabScripts) in selected tab of front window
+				end if
+			end repeat
+		end tell
+	end if
+
+	set msg to "opened " & (count of tabScripts) & " tab(s) in Terminal"
+	if (count of skipped) > 0 then
+		set AppleScript's text item delimiters to ", "
+		set s to skipped as text
+		set AppleScript's text item delimiters to ""
+		error msg & "; skipped (not a directory): " & s number 1
+	end if
+	return msg
+end run
