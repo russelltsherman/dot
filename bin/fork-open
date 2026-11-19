@@ -28,6 +28,8 @@ on run argv
 		set end of targets to POSIX file (r as text)
 	end repeat
 
+	closeForkWindows()
+
 	if (count of targets) > 0 then
 		tell application "Fork"
 			activate
@@ -47,3 +49,18 @@ on run argv
 	end if
 	return msg
 end run
+
+-- Close every open Fork window (each tab is its own window).
+-- Fork has no dictionary, so this presses each window's close button through
+-- System Events, which needs Accessibility permission for the calling app.
+on closeForkWindows()
+	if application "Fork" is not running then return
+	tell application "System Events" to tell process "Fork"
+		repeat 100 times -- cap so a window that won't close can't hang the script
+			if (count of windows) is 0 then exit repeat
+			set closeBtn to (first button of window 1 whose subrole is "AXCloseButton")
+			perform action "AXPress" of closeBtn
+			delay 0.1
+		end repeat
+	end tell
+end closeForkWindows
