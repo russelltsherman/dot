@@ -65,7 +65,9 @@ Temporary Items
 
 .vscode/*
 
+**/.claude/okf.local.md
 **/.claude/settings.local.json
+**/.claude/plans
 
 # ignore .agentcontainer
 .agentcontainer/*
