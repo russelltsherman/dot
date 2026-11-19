@@ -77,3 +77,7 @@ Temporary Items
 # ignore project level agent memory
 
 .memsearch/**
+
+# ignore understand anything files
+
+.ua/*
