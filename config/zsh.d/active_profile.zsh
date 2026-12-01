@@ -73,6 +73,13 @@ function be(){
     cp -r -f ${HOME}/.config/profiles/${profile}/aws/*  ${HOME}/.aws
   fi
 
+  # refresh forgejo configuration
+  find ~/.config/forgejo -maxdepth 1 -type f -exec rm -rf {} \;
+  if [[ -d ${HOME}/.config/profiles/${profile}/forgejo ]]
+  then
+    cp -r -f ${HOME}/.config/profiles/${profile}/forgejo/*  ${HOME}/.config/forgejo
+  fi
+
   # refresh github configuration
   find ~/.config/github -maxdepth 1 -type f -exec rm -rf {} \;
   if [[ -d ${HOME}/.config/profiles/${profile}/github ]]
