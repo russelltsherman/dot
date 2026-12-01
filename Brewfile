@@ -19,6 +19,9 @@ brew "grep"
 # Agent multiplexer that lives in your terminal
 # https://herdr.dev
 brew "herdr"
+# CLI for Mermaid library
+# https://github.com/mermaid-js/mermaid-cli
+brew "mermaid-cli"
 # Polyglot runtime manager (asdf rust clone)
 # https://mise.jdx.dev/
 brew "mise"
