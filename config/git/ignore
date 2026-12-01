@@ -32,7 +32,6 @@ RESOURCE**
 
 # ignore TODO files
 
-TODO**
 NOTE**
 
 # ignore .localgitignore
@@ -65,9 +64,8 @@ Temporary Items
 
 .vscode/*
 
-**/.claude/okf.local.md
-**/.claude/settings.local.json
-**/.claude/plans
+# ignore vscode saved workspaces
+*.code-workspace
 
 # ignore .agentcontainer
 .agentcontainer/*
@@ -80,6 +78,14 @@ Temporary Items
 
 .memsearch/**
 
+# ignore claude project local 
+
+*/.claude/*.local.*
+*/.claude/plans/*
+
 # ignore understand anything files
 
 .ua/*
+
+**/.claude/.cc-writes/
+**/.claude/settings.local.json
