@@ -1,6 +1,5 @@
 
-export GITLAB_PROFILE="$(active_profile)"
-export GITLAB_TOKEN_FILE="$XDG_CONFIG_HOME/gitlab/$GITLAB_PROFILE"
+export GITLAB_TOKEN_FILE="$XDG_CONFIG_HOME/gitlab/token"
 
 if [[ -f "$GITLAB_TOKEN_FILE" ]]
 then
