@@ -1,3 +1,6 @@
+# Command-line interface for 1Password
+# https://developer.1password.com/docs/cli
+brew "1password-cli"
 # CLI tool for working with Architecture Decision Records
 # https://github.com/npryce/adr-tools
 brew "adr-tools"
